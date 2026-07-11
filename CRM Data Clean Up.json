@@ -1,0 +1,287 @@
+{
+  "name": "CRM Data Clean Up",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -288,
+        -80
+      ],
+      "id": "77196cfe-b4f1-447c-ac49-978f82706c9d",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "SPREADSHEET_ID",
+          "mode": "list",
+          "cachedResultName": "CRM Data",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/SPREADSHEET_ID/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/SPREADSHEET_ID/edit#gid=0"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -80,
+        -80
+      ],
+      "id": "951d97b7-0bc4-48c3-9b05-dcf770c39fce",
+      "name": "Get row(s) in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "name": "Google Sheets OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// CRM DATA CLEANUP - n8n Code Node (Run Once for All Items)\n// ============================================================\n\nconst items = $input.all();\n\n// ---------- Helper: title case (handles \"Md.\", \"Mr.\", multi-word names) ----------\nfunction toTitleCase(str) {\n  if (!str) return '';\n  return str\n    .toString()\n    .trim()\n    .replace(/\\s+/g, ' ')\n    .split(' ')\n    .map(word => {\n      if (!word) return word;\n      // Handle honorifics like MD., MR., DR.\n      const cleaned = word.toLowerCase();\n      return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);\n    })\n    .join(' ');\n}\n\n// ---------- Full Name cleanup ----------\nfunction cleanFullName(raw) {\n  if (!raw || !raw.toString().trim()) return { value: '', valid: false, issue: 'Missing name' };\n  let name = raw.toString().trim().replace(/\\s+/g, ' ');\n  name = toTitleCase(name);\n  // Normalize \"Md.\" style honorifics (MD, Md, md -> Md.)\n  name = name.replace(/^Md\\.?\\s/i, 'Md. ');\n  return { value: name, valid: true };\n}\n\n// ---------- Email cleanup ----------\nconst domainFixMap = {\n  'gmial.com': 'gmail.com', 'gmai.com': 'gmail.com', 'gmil.com': 'gmail.com',\n  'gamil.com': 'gmail.com', 'gmali.com': 'gmail.com', 'gmailcom': 'gmail.com',\n  'gmail.co': 'gmail.com', 'gmail.cm': 'gmail.com', 'gmail.con': 'gmail.com',\n  'gmail.comm': 'gmail.com', 'gmail.om': 'gmail.com',\n  'yaho.com': 'yahoo.com', 'yahooo.com': 'yahoo.com', 'yaoo.com': 'yahoo.com',\n  'yahoo.co': 'yahoo.com', 'yahoo.con': 'yahoo.com',\n  'hotmial.com': 'hotmail.com', 'hotmil.com': 'hotmail.com', 'hotmail.co': 'hotmail.com',\n  'hotmail.con': 'hotmail.com',\n  'outlok.com': 'outlook.com', 'outllok.com': 'outlook.com', 'outlook.co': 'outlook.com',\n  'outlook.con': 'outlook.com', 'outlok.co': 'outlook.com'\n};\n\nfunction cleanEmail(raw) {\n  if (!raw || !raw.toString().trim()) return { value: '', valid: false, issue: 'Missing email' };\n\n  let email = raw.toString().trim().toLowerCase();\n\n  // Placeholder / obviously fake values\n  if (/^no[-\\s]?email$/i.test(email) || email === 'n/a' || email === '-') {\n    return { value: '', valid: false, issue: 'No email provided' };\n  }\n\n  // Fix \"user@domain,com\" -> \"user@domain.com\" (comma instead of dot before TLD)\n  email = email.replace(/,(?=[a-z]{2,}$)/, '.');\n\n  // Remove stray spaces inside email\n  email = email.replace(/\\s+/g, '');\n\n  // Must contain exactly one \"@\"\n  const atCount = (email.match(/@/g) || []).length;\n  if (atCount !== 1) return { value: email, valid: false, issue: 'Malformed email (missing/extra @)' };\n\n  let [local, domain] = email.split('@');\n\n  // Fix known domain typos\n  if (domainFixMap[domain]) domain = domainFixMap[domain];\n\n  // Missing TLD entirely, e.g. \"farhan@company\"\n  if (domain && !domain.includes('.')) {\n    return { value: `${local}@${domain}`, valid: false, issue: 'Missing domain extension (TLD)' };\n  }\n\n  const finalEmail = `${local}@${domain}`;\n  const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$/;\n  const valid = emailRegex.test(finalEmail);\n\n  return { value: finalEmail, valid, issue: valid ? null : 'Invalid email format' };\n}\n\n// ---------- Phone cleanup -> +880XXXXXXXXXX (13 digits after +) ----------\nfunction cleanPhone(raw) {\n  if (!raw || !raw.toString().trim()) return { value: '', valid: false, issue: 'Missing phone' };\n\n  let digits = raw.toString().replace(/\\D/g, ''); // strip everything except digits\n\n  // Strip leading country code variants\n  if (digits.startsWith('880')) {\n    digits = digits.slice(3);\n  } else if (digits.startsWith('0')) {\n    digits = digits.slice(1);\n  }\n\n  // At this point digits should be the 10-digit subscriber number starting with 1\n  if (digits.length === 10 && digits.startsWith('1')) {\n    return { value: `+880${digits}`, valid: true };\n  }\n\n  return { value: raw.toString().trim(), valid: false, issue: 'Unrecognized phone format' };\n}\n\n// ---------- City cleanup ----------\nfunction cleanCity(raw) {\n  if (!raw || !raw.toString().trim()) return '';\n  return toTitleCase(raw.toString());\n}\n\n// ---------- Source normalization ----------\nfunction cleanSource(raw) {\n  if (!raw) return '';\n  const s = raw.toString().trim().toLowerCase();\n\n  if (/facebook|fb\\s?ad|fb/.test(s)) return 'Facebook Ad';\n  if (/instagram|insta/.test(s)) return 'Instagram';\n  if (/linkedin/.test(s)) return 'LinkedIn';\n  if (/cold\\s?call/.test(s)) return 'Cold Call';\n  if (/referral/.test(s)) return 'Referral';\n  if (/web(site)?/.test(s)) return 'Website';\n\n  return toTitleCase(raw.toString()); // fallback\n}\n\n// ---------- Status normalization ----------\nfunction cleanStatus(raw) {\n  if (!raw) return '';\n  const s = raw.toString().trim().toLowerCase().replace(/[-_]/g, ' ');\n\n  if (/^new$/.test(s)) return 'New';\n  if (/^contacted$/.test(s)) return 'Contacted';\n  if (/^qualified$/.test(s)) return 'Qualified';\n  if (/not interested/.test(s)) return 'Not Interested';\n  if (/^won$/.test(s)) return 'Won';\n  if (/follow ?up/.test(s)) return 'Follow Up';\n\n  return toTitleCase(s);\n}\n\n// ---------- Budget cleanup ----------\nfunction cleanBudget(raw) {\n  if (raw === null || raw === undefined || raw.toString().trim() === '') return null;\n\n  let s = raw.toString().trim().toLowerCase();\n  s = s.replace(/[৳$]/g, '');\n  s = s.replace(/bdt|taka|tk\\.?/gi, '');\n  s = s.trim();\n\n  let multiplier = 1;\n  if (/k$/.test(s)) {\n    multiplier = 1000;\n    s = s.replace(/k$/, '');\n  }\n\n  s = s.replace(/,/g, '').trim();\n  const num = parseFloat(s);\n  if (isNaN(num)) return null;\n\n  return Math.round(num * multiplier);\n}\n\n// ---------- Company cleanup ----------\nfunction cleanCompany(raw) {\n  if (!raw) return '';\n  return raw.toString().trim().replace(/\\s+/g, ' ');\n}\n\n// ---------- Notes cleanup ----------\nfunction cleanNotes(raw) {\n  if (!raw) return '';\n  return raw.toString().trim().replace(/\\s+/g, ' ');\n}\n\n// ---------- Date cleanup -> YYYY-MM-DD ----------\nconst monthMap = {\n  jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,\n  may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8, sep: 9, sept: 9,\n  september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12\n};\n\nfunction pad(n) { return n.toString().padStart(2, '0'); }\n\nfunction cleanDate(raw) {\n  if (!raw || !raw.toString().trim()) return { value: '', valid: false, issue: 'Missing date' };\n  let s = raw.toString().trim();\n\n  // YYYY-MM-DD\n  let m = s.match(/^(\\d{4})-(\\d{2})-(\\d{2})$/);\n  if (m) return { value: s, valid: true };\n\n  // YYYY/MM/DD\n  m = s.match(/^(\\d{4})\\/(\\d{2})\\/(\\d{2})$/);\n  if (m) return { value: `${m[1]}-${m[2]}-${m[3]}`, valid: true };\n\n  // YYYY.MM.DD\n  m = s.match(/^(\\d{4})\\.(\\d{2})\\.(\\d{2})$/);\n  if (m) return { value: `${m[1]}-${m[2]}-${m[3]}`, valid: true };\n\n  // DD-MM-YYYY\n  m = s.match(/^(\\d{2})-(\\d{2})-(\\d{4})$/);\n  if (m) return { value: `${m[3]}-${m[2]}-${m[1]}`, valid: true };\n\n  // DD/MM/YYYY\n  m = s.match(/^(\\d{2})\\/(\\d{2})\\/(\\d{4})$/);\n  if (m) return { value: `${m[3]}-${m[2]}-${m[1]}`, valid: true };\n\n  // \"7 Mar 2026\" or \"7 March 2026\"\n  m = s.match(/^(\\d{1,2})\\s+([A-Za-z]+)\\s+(\\d{4})$/);\n  if (m && monthMap[m[2].toLowerCase()]) {\n    return { value: `${m[3]}-${pad(monthMap[m[2].toLowerCase()])}-${pad(m[1])}`, valid: true };\n  }\n\n  // \"March 3, 2026\" or \"March 3 2026\"\n  m = s.match(/^([A-Za-z]+)\\s+(\\d{1,2}),?\\s+(\\d{4})$/);\n  if (m && monthMap[m[1].toLowerCase()]) {\n    return { value: `${m[3]}-${pad(monthMap[m[1].toLowerCase()])}-${pad(m[2])}`, valid: true };\n  }\n\n  return { value: s, valid: false, issue: 'Unrecognized date format' };\n}\n\n// ============================================================\n// MAIN LOOP\n// ============================================================\n\nconst cleanedItems = items.map(item => {\n  const json = item.json;\n\n  const nameResult = cleanFullName(json['Full Name']);\n  const emailResult = cleanEmail(json['Email']);\n  const phoneResult = cleanPhone(json['Phone']);\n  const dateResult = cleanDate(json['Last Contacted']);\n\n  const issues = [];\n  if (!nameResult.valid) issues.push(nameResult.issue);\n  if (!emailResult.valid) issues.push(emailResult.issue);\n  if (!phoneResult.valid) issues.push(phoneResult.issue);\n  if (!dateResult.valid) issues.push(dateResult.issue);\n\n  return {\n    json: {\n      'Lead ID': (json['Lead ID'] || '').toString().trim(),\n      'Full Name': nameResult.value,\n      'Email': emailResult.value,\n      'Phone': phoneResult.value,\n      'City': cleanCity(json['City']),\n      'Source': cleanSource(json['Source']),\n      'Status': cleanStatus(json['Status']),\n      'Budget': cleanBudget(json['Budget']),\n      'Company': cleanCompany(json['Company']),\n      'Notes': cleanNotes(json['Notes']),\n      'Last Contacted': dateResult.value,\n      'Assigned To': toTitleCase(json['Assigned To']),\n      // Bonus QA fields — remove if you don't need them\n      'Email_Valid': emailResult.valid,\n      'Phone_Valid': phoneResult.valid,\n      'Data_Issues': issues.filter(Boolean).join('; ') || null\n    }\n  };\n});\n\nreturn cleanedItems;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        128,
+        -80
+      ],
+      "id": "3fbfcc5a-af11-4a28-9f30-54ce9f6ac3d6",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "SPREADSHEET_ID",
+          "mode": "list",
+          "cachedResultName": "CRM Data",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/SPREADSHEET_ID/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/SPREADSHEET_ID/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Lead ID": "={{ $json['Lead ID'] }}",
+            "Full Name": "={{ $json['Full Name'] }}",
+            "Email": "={{ $json.Email }}",
+            "Phone": "={{ $json.Phone }}",
+            "City": "={{ $json.City }}",
+            "Source": "={{ $json.Source }}",
+            "Status": "={{ $json.Status }}",
+            "Budget": "={{ $json.Budget }}",
+            "Company": "={{ $json.Company }}",
+            "Notes": "={{ $json.Notes }}",
+            "Last Contacted": "={{ $json['Last Contacted'] }}",
+            "Assigned To": "={{ $json['Assigned To'] }}"
+          },
+          "matchingColumns": [
+            "Lead ID"
+          ],
+          "schema": [
+            {
+              "id": "Lead ID",
+              "displayName": "Lead ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Full Name",
+              "displayName": "Full Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Email",
+              "displayName": "Email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Phone",
+              "displayName": "Phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "City",
+              "displayName": "City",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Source",
+              "displayName": "Source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Budget",
+              "displayName": "Budget",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Company",
+              "displayName": "Company",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Notes",
+              "displayName": "Notes",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Last Contacted",
+              "displayName": "Last Contacted",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Assigned To",
+              "displayName": "Assigned To",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "row_number",
+              "displayName": "row_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "readOnly": true,
+              "removed": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        336,
+        -80
+      ],
+      "id": "b4777b8c-3304-419c-a3c7-3e0d20d3d9ce",
+      "name": "Update row in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "name": "Google Sheets OAuth2 API"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "Get row(s) in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get row(s) in sheet": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Update row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "9cbf6f8d-0267-49e3-be9e-1c15abba082e",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "594b2740f383f86389e003da797c0f58a8d00c77b41d34483b1237e4b740661f"
+  },
+  "nodeGroups": [],
+  "id": "bEP5mzn5fDktAt59",
+  "tags": []
+}
